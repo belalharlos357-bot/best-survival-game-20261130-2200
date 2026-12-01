@@ -1,110 +1,109 @@
-// Tiny synthesized sound: every effect is an oscillator or a noise burst made
-// in code — no audio files. Starts on the first user gesture (browser rule).
+// Synthesized sound: surf, gulls, splashes and stings, all generated with
+// WebAudio oscillators and noise. No audio files, no network.
 
 let ctx = null;
+let master = null;
 let muted = false;
-let ambience = null;
+let surfGain = null;
 
-export function setMuted(value) {
-  muted = value;
-  if (ambience) ambience.gain.gain.value = muted ? 0 : 0.05;
-}
-
-export function isMuted() {
-  return muted;
-}
-
-/** Create the AudioContext after a gesture; safe to call repeatedly. */
-export function unlockAudio() {
-  if (ctx) {
-    if (ctx.state === 'suspended') ctx.resume();
-    return;
+export function initAudio() {
+  if (ctx || typeof window === 'undefined' || !window.AudioContext) return;
+  try {
+    ctx = new window.AudioContext();
+    master = ctx.createGain();
+    master.gain.value = 0.5;
+    master.connect(ctx.destination);
+    startSurf();
+  } catch {
+    ctx = null;
   }
-  const AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC) return;
-  ctx = new AC();
-  startAmbience();
 }
 
-function tone(freq, dur, type, gainValue, slideTo) {
+function noiseBuffer() {
+  const len = ctx.sampleRate * 2;
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  return buf;
+}
+
+function startSurf() {
+  const src = ctx.createBufferSource();
+  src.buffer = noiseBuffer();
+  src.loop = true;
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = 420;
+  surfGain = ctx.createGain();
+  surfGain.gain.value = 0.05;
+  src.connect(filter);
+  filter.connect(surfGain);
+  surfGain.connect(master);
+  src.start();
+  // Slow swell, like waves deciding.
+  const lfo = ctx.createOscillator();
+  lfo.frequency.value = 0.09;
+  const lfoGain = ctx.createGain();
+  lfoGain.gain.value = 0.025;
+  lfo.connect(lfoGain);
+  lfoGain.connect(surfGain.gain);
+  lfo.start();
+}
+
+function tone(freq, dur, type = 'sine', vol = 0.16, slideTo = null) {
   if (!ctx || muted) return;
-  const t = ctx.currentTime;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
   osc.type = type;
-  osc.frequency.setValueAtTime(freq, t);
-  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
-  gain.gain.setValueAtTime(gainValue, t);
-  gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-  osc.connect(gain).connect(ctx.destination);
-  osc.start(t);
-  osc.stop(t + dur + 0.02);
+  osc.frequency.value = freq;
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, ctx.currentTime + dur);
+  gain.gain.setValueAtTime(vol, ctx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
+  osc.connect(gain);
+  gain.connect(master);
+  osc.start();
+  osc.stop(ctx.currentTime + dur);
 }
 
-function noise(dur, gainValue, filterFreq) {
+function splash(vol = 0.12, freq = 900) {
   if (!ctx || muted) return;
-  const t = ctx.currentTime;
-  const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
-  const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
-  const data = buffer.getChannelData(0);
-  for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
   const src = ctx.createBufferSource();
-  src.buffer = buffer;
+  src.buffer = noiseBuffer();
   const filter = ctx.createBiquadFilter();
-  filter.type = 'lowpass';
-  filter.frequency.value = filterFreq;
+  filter.type = 'bandpass';
+  filter.frequency.value = freq;
   const gain = ctx.createGain();
-  gain.gain.setValueAtTime(gainValue, t);
-  gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-  src.connect(filter).connect(gain).connect(ctx.destination);
-  src.start(t);
+  gain.gain.setValueAtTime(vol, ctx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(master);
+  src.start();
+  src.stop(ctx.currentTime + 0.25);
 }
 
-/** A soft two-note woodland pad, looping quietly under everything. */
-function startAmbience() {
-  if (!ctx) return;
-  const gain = ctx.createGain();
-  gain.gain.value = muted ? 0 : 0.05;
-  gain.connect(ctx.destination);
-  const notes = [196, 246.9, 293.7];
-  const oscs = notes.map((f, i) => {
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.value = f;
-    const lfo = ctx.createOscillator();
-    lfo.frequency.value = 0.07 + i * 0.03;
-    const lfoGain = ctx.createGain();
-    lfoGain.gain.value = f * 0.004;
-    lfo.connect(lfoGain).connect(osc.frequency);
-    osc.connect(gain);
-    osc.start();
-    lfo.start();
-    return osc;
-  });
-  ambience = { gain, oscs };
+export const sfx = {
+  gather() { splash(0.08, 700); tone(320, 0.09, 'triangle', 0.08, 240); },
+  pickup() { tone(660, 0.1, 'sine', 0.12, 880); },
+  swing() { splash(0.05, 1600); },
+  hit() { tone(140, 0.12, 'square', 0.1, 70); splash(0.1, 500); },
+  hurt() { tone(220, 0.2, 'sawtooth', 0.14, 110); },
+  craft() { tone(440, 0.1, 'triangle', 0.12); setTimeout(() => tone(660, 0.14, 'triangle', 0.12), 70); },
+  build() { tone(180, 0.12, 'square', 0.1, 120); setTimeout(() => tone(240, 0.12, 'square', 0.1, 160), 90); },
+  eat() { tone(300, 0.08, 'sine', 0.1, 200); setTimeout(() => tone(260, 0.08, 'sine', 0.1, 180), 90); },
+  sting() { tone(900, 0.18, 'sawtooth', 0.12, 300); },
+  gull() { tone(1200, 0.16, 'sine', 0.05, 800); },
+  thunder() { splash(0.3, 120); tone(55, 0.7, 'sine', 0.2, 35); },
+  win() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => tone(f, 0.3, 'triangle', 0.14), i * 130)); },
+  lose() { [392, 330, 262, 196].forEach((f, i) => setTimeout(() => tone(f, 0.35, 'triangle', 0.12), i * 160)); },
+};
+
+export function toggleMute() {
+  muted = !muted;
+  if (master) master.gain.value = muted ? 0 : 0.5;
+  return muted;
 }
 
-/** Play the sound for a simulation event name (world.events). */
-export function playEvent(name) {
-  if (!ctx || muted) return;
-  switch (name) {
-    case 'gather': noise(0.08, 0.16, 900); tone(180, 0.07, 'triangle', 0.08, 120); break;
-    case 'pickup': tone(660, 0.09, 'sine', 0.12, 880); break;
-    case 'swing': noise(0.12, 0.07, 2400); break;
-    case 'hit': noise(0.1, 0.2, 700); tone(140, 0.1, 'square', 0.07, 90); break;
-    case 'kill': tone(320, 0.22, 'triangle', 0.14, 90); noise(0.18, 0.12, 500); break;
-    case 'hurt': tone(220, 0.16, 'sawtooth', 0.12, 110); break;
-    case 'eat': tone(440, 0.1, 'sine', 0.1, 560); setTimeout(() => tone(560, 0.12, 'sine', 0.1, 700), 90); break;
-    case 'craft': tone(523, 0.1, 'triangle', 0.12); setTimeout(() => tone(784, 0.14, 'triangle', 0.12), 80); break;
-    case 'place': noise(0.14, 0.18, 600); tone(160, 0.12, 'triangle', 0.1, 110); break;
-    case 'refuel': noise(0.2, 0.1, 1200); break;
-    case 'fireout': tone(300, 0.3, 'sine', 0.08, 80); break;
-    case 'breach': noise(0.3, 0.22, 400); break;
-    case 'night': tone(110, 0.7, 'sine', 0.16, 82); setTimeout(() => tone(165, 0.5, 'sine', 0.1, 110), 180); break;
-    case 'dusk': tone(262, 0.4, 'sine', 0.1, 196); break;
-    case 'dawn': tone(392, 0.25, 'sine', 0.11, 523); setTimeout(() => tone(659, 0.3, 'sine', 0.1), 140); break;
-    case 'win': [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => tone(f, 0.3, 'triangle', 0.13), i * 130)); break;
-    case 'die': tone(196, 0.8, 'sawtooth', 0.12, 49); break;
-    default: break;
-  }
+export function setSurfLevel(level) {
+  if (surfGain) surfGain.gain.value = 0.03 + level * 0.07;
 }

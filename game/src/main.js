@@ -1,179 +1,175 @@
-// SPOREWOOD entry point: boots the world, runs the fixed-step loop, routes
-// input to the simulation and the UI (craft panel, placement, pause, screens),
-// and renders each frame. With ?shot=<scene>&seed=<n> it stages one
-// deterministic frame instead — that is how the entry's screenshots are taken.
+// TIDEWARDEN boot and game loop: title, play, pause, death and rescue.
+// Fixed-timestep simulation so the browser and the screenshot renderer
+// step the world the same way.
 
-import { STEP, VIEW } from './config.js';
-import { RECIPES } from './crafting.js';
-import { makeInput } from './input.js';
-import { isMuted, playEvent, setMuted, unlockAudio } from './audio.js';
-import { craftPanelLayout, drawGameOverScreen, drawHud, drawPauseScreen, drawTitleScreen, drawWinScreen } from './hud.js';
-import { drawPlacementGhost, drawWorld } from './render.js';
-import { stageShot } from './shots.js';
-import { canPlace, continueEndless, createWorld, craftToolOrMeal, placeStructure, scoreOf, stepWorld } from './world.js';
+import { VIEW } from './config.js';
+import { CanvasPainter } from './painter.js';
+import { createWorld, findSpawn, updateClocks, updateNodesAndBuildings, updateParticles } from './world.js';
+import { createPlayer, updatePlayer } from './player.js';
+import { spawnCreatures, updateCreatures } from './creatures.js';
+import { craft, placeBuilding, placementProblem } from './crafting.js';
+import { renderScene, cameraFor } from './render.js';
+import { createInput } from './input.js';
+import { buildScene } from './shots.js';
+import { RECIPES } from './data.js';
+import { initAudio, sfx, toggleMute, setSurfLevel } from './audio.js';
 
 const canvas = document.getElementById('game');
+canvas.width = VIEW.width;
+canvas.height = VIEW.height;
 const ctx = canvas.getContext('2d');
-const params = new URLSearchParams(location.search);
-const seed = parseInt(params.get('seed') || '7', 10) || 7;
+const painter = new CanvasPainter(ctx, VIEW.width, VIEW.height);
+const input = createInput(canvas);
+
+const params = new URLSearchParams(window.location.search);
 const shotName = params.get('shot');
+let seed = parseInt(params.get('seed') ?? '7', 10) || 7;
 
-function fitCanvas() {
-  const scale = Math.min(window.innerWidth / VIEW.width, window.innerHeight / VIEW.height);
-  canvas.style.width = `${Math.floor(VIEW.width * scale)}px`;
-  canvas.style.height = `${Math.floor(VIEW.height * scale)}px`;
+let state = null;
+let screen = 'title';
+let paused = false;
+let craftOpen = false;
+let craftCursor = 0;
+let placing = null;
+let lastStats = { gathered: 0, crafted: 0, kills: 0, health: 100, attackAt: -1 };
+let gullTimer = 8;
+let thunderWas = false;
+
+function newGame(newSeed) {
+  seed = newSeed;
+  state = createWorld(seed);
+  state.player = createPlayer(state, findSpawn(state));
+  spawnCreatures(state);
+  screen = 'title';
+  paused = false;
+  craftOpen = false;
+  placing = null;
+  lastStats = { gathered: 0, crafted: 0, kills: 0, health: 100, attackAt: -1 };
 }
-window.addEventListener('resize', fitCanvas);
-fitCanvas();
 
-function loadBest() {
-  try {
-    const raw = localStorage.getItem('sporewood-best');
-    if (raw) return JSON.parse(raw);
-  } catch { /* storage unavailable: play without a record */ }
-  return { nights: 0, score: 0 };
+function startPlay() {
+  initAudio();
+  screen = 'play';
 }
 
-function saveBest(world) {
-  const best = loadBest();
-  const score = scoreOf(world);
-  if (world.nightsSurvived > best.nights || score > best.score) {
-    try {
-      localStorage.setItem('sporewood-best', JSON.stringify({
-        nights: Math.max(best.nights, world.nightsSurvived),
-        score: Math.max(best.score, score),
-      }));
-    } catch { /* ignore */ }
+function handleCraftInput(inp, camera) {
+  if (inp.craftToggle) {
+    craftOpen = !craftOpen;
+    if (!craftOpen) placing = null;
+  }
+  if (craftOpen && inp.craftKey !== null && inp.craftKey !== undefined) {
+    craftCursor = inp.craftKey;
+    chooseRecipe(RECIPES[inp.craftKey]);
+  }
+  if (craftOpen && inp.clicked) {
+    const w = 392;
+    const x0 = VIEW.width - w - 14;
+    const y0 = 100;
+    const rowH = 25;
+    const mx = inp.mouseX;
+    const my = inp.mouseY;
+    if (mx >= x0 && mx <= x0 + w && my >= y0 + 34) {
+      const idx = Math.floor((my - y0 - 34) / rowH);
+      if (idx >= 0 && idx < RECIPES.length) {
+        craftCursor = idx;
+        chooseRecipe(RECIPES[idx]);
+        inp.clicked = false;
+      }
+    }
+  }
+  if (placing) {
+    if (inp.cancel) placing = null;
+    else if (inp.clicked) {
+      const wx = inp.mouseX + camera.x;
+      const wy = inp.mouseY + camera.y;
+      if (placeBuilding(state, placing, wx, wy)) {
+        sfx.build();
+        placing = null;
+        craftOpen = false;
+      }
+      inp.clicked = false;
+    }
   }
 }
 
-function drawFrame(world, screen, ui, best) {
-  const { camX, camY } = drawWorld(ctx, world);
-  if (ui.placing) {
-    const valid = canPlace(world, ui.placing, ui.aimX, ui.aimY);
-    drawPlacementGhost(ctx, world, ui.placing, ui.aimX, ui.aimY, valid, camX, camY);
+function chooseRecipe(recipe) {
+  if (!recipe) return;
+  const toPlace = craft(state, recipe.id);
+  if (toPlace) {
+    placing = toPlace;
+  } else if (state.stats.crafted > lastStats.crafted) {
+    sfx.craft();
   }
-  if (screen !== 'title') drawHud(ctx, world, ui);
-  if (screen === 'title') drawTitleScreen(ctx, world, best);
-  else if (screen === 'pause') drawPauseScreen(ctx);
-  else if (screen === 'over') drawGameOverScreen(ctx, world);
-  else if (screen === 'won') drawWinScreen(ctx, world);
+}
+
+function playSounds(dt) {
+  const s = state.stats;
+  if (s.gathered > lastStats.gathered) sfx.gather();
+  if (s.kills > lastStats.kills) sfx.hit();
+  if (state.player.health < lastStats.health - 0.5) sfx.hurt();
+  if ((state.lastAttackAt ?? -1) > lastStats.attackAt) sfx.swing();
+  lastStats = { gathered: s.gathered, crafted: s.crafted, kills: s.kills, health: state.player.health, attackAt: state.lastAttackAt ?? -1 };
+  setSurfLevel(state.tideLevel);
+  gullTimer -= dt;
+  if (gullTimer <= 0) {
+    gullTimer = 7 + Math.random() * 9;
+    if (state.dayPhase > 0.3 && state.dayPhase < 0.68) sfx.gull();
+  }
+  const thunderNow = state.weather === 'storm' && state.lightning > 0.85;
+  if (thunderNow && !thunderWas) sfx.thunder();
+  thunderWas = thunderNow;
+  if (state.flags.won && screen === 'play') { sfx.win(); screen = 'ended'; }
+  if (state.flags.dead && screen === 'play') { sfx.lose(); screen = 'ended'; }
+}
+
+function frame() {
+  const camera = state ? cameraFor(state) : { x: 0, y: 0 };
+  const inp = input.poll(camera);
+
+  if (inp.muteToggle) toggleMute();
+  if (inp.restart && screen !== 'title') newGame(seed + 1);
+
+  if (screen === 'title') {
+    if (inp.confirm || inp.clicked) startPlay();
+    renderScene(painter, state, { screen: 'title' });
+    requestAnimationFrame(frame);
+    return;
+  }
+
+  if (inp.pauseToggle && !placing) paused = !paused;
+  if (inp.cancel && placing) placing = null;
+
+  const view = { camera, craftOpen, craftCursor, placing, paused };
+  if (placing) {
+    view.mouseWorld = { x: inp.mouseX + camera.x, y: inp.mouseY + camera.y };
+    view.placementProblem = placementProblem(state, placing, view.mouseWorld.x, view.mouseWorld.y);
+  }
+
+  if (!paused && screen === 'play') {
+    handleCraftInput(inp, camera);
+    const dt = 1 / 60;
+    updateClocks(state, dt);
+    updatePlayer(state, inp, dt);
+    updateCreatures(state, dt);
+    updateNodesAndBuildings(state, dt);
+    updateParticles(state, dt);
+    playSounds(dt);
+    view.craftOpen = craftOpen;
+    view.placing = placing;
+    if (placing) {
+      view.mouseWorld = { x: inp.mouseX + camera.x, y: inp.mouseY + camera.y };
+      view.placementProblem = placementProblem(state, placing, view.mouseWorld.x, view.mouseWorld.y);
+    }
+  }
+
+  renderScene(painter, state, view);
+  requestAnimationFrame(frame);
 }
 
 if (shotName) {
-  // Screenshot mode: stage the scene, draw it, flag readiness for the capture tool.
-  const world = createWorld(seed);
-  const staged = stageShot(shotName, world);
-  const ui = { craftOpen: staged.craftOpen, placing: staged.placing, hoverIndex: 2, aimX: world.player.x, aimY: world.player.y };
-  drawFrame(world, staged.screen, ui, { nights: 0, score: 0 });
-  requestAnimationFrame(() => {
-    drawFrame(world, staged.screen, ui, { nights: 0, score: 0 });
-    window.__shotReady = true;
-  });
+  const { state: shotState, view } = buildScene(shotName);
+  renderScene(painter, shotState, view);
 } else {
-  const input = makeInput(canvas);
-  let world = createWorld(seed);
-  let screen = 'title';
-  let best = loadBest();
-  const ui = { craftOpen: false, placing: null, hoverIndex: -1, aimX: 0, aimY: 0 };
-  let accumulator = 0;
-  let lastTime = performance.now();
-
-  function newRun() {
-    saveBest(world);
-    world = createWorld((Math.random() * 1e9) | 0);
-    screen = 'play';
-    ui.craftOpen = false;
-    ui.placing = null;
-    best = loadBest();
-  }
-
-  function chooseRecipe(index) {
-    const recipe = RECIPES[index];
-    if (!recipe) return;
-    if (recipe.kind === 'build') {
-      ui.placing = recipe.id;
-      ui.craftOpen = false;
-    } else if (craftToolOrMeal(world, recipe.id)) {
-      // crafted; panel stays open for the next choice
-    }
-  }
-
-  function handleUiClick() {
-    const mx = input.state.mouseX;
-    const my = input.state.mouseY;
-    if (ui.craftOpen) {
-      const rows = craftPanelLayout(world);
-      const hit = rows.findIndex((r) => mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h);
-      if (hit >= 0) {
-        chooseRecipe(hit);
-        return true; // the click was UI, not an attack
-      }
-    }
-    if (ui.placing) {
-      if (placeStructure(world, ui.placing, ui.aimX, ui.aimY)) {
-        ui.placing = null;
-      }
-      return true;
-    }
-    return false;
-  }
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    const elapsed = Math.min(0.25, (now - lastTime) / 1000);
-    lastTime = now;
-
-    if (input.take('muteToggled')) setMuted(!isMuted());
-    if (input.take('pauseToggled')) {
-      if (screen === 'play') screen = 'pause';
-      else if (screen === 'pause') screen = 'play';
-      else if (ui.placing) ui.placing = null;
-    }
-    if (input.take('restartQueued') && screen !== 'title') newRun();
-    if (input.take('craftToggled') && screen === 'play') ui.craftOpen = !ui.craftOpen;
-    const choice = input.take('craftChoice');
-    if (choice >= 0 && screen === 'play' && ui.craftOpen) chooseRecipe(choice);
-
-    const confirmed = input.take('confirmQueued');
-    if (confirmed) unlockAudio();
-    if (screen === 'title' && confirmed) newRun();
-    else if (screen === 'over' && confirmed) newRun();
-    else if (screen === 'won' && confirmed) {
-      continueEndless(world);
-      screen = 'play';
-    }
-
-    // Craft-panel hover.
-    ui.hoverIndex = -1;
-    if (ui.craftOpen && screen === 'play') {
-      const rows = craftPanelLayout(world);
-      ui.hoverIndex = rows.findIndex((r) => input.state.mouseX >= r.x && input.state.mouseX <= r.x + r.w && input.state.mouseY >= r.y && input.state.mouseY <= r.y + r.h);
-    }
-
-    if (screen === 'play' || screen === 'title') {
-      accumulator += elapsed;
-      while (accumulator >= STEP) {
-        accumulator -= STEP;
-        const tick = input.read(world);
-        ui.aimX = tick.aimX;
-        ui.aimY = tick.aimY;
-        if (screen === 'title') {
-          tick.moveX = 0; tick.moveY = 0; tick.attack = false; tick.gather = false; tick.eat = false;
-        } else if (confirmed && handleUiClick()) {
-          tick.attack = false;
-        }
-        stepWorld(world, tick, STEP);
-        for (const event of world.events) playEvent(event);
-        world.events.length = 0;
-        if (world.over === 'dead' && screen === 'play') { screen = 'over'; saveBest(world); best = loadBest(); }
-        if (world.over === 'won' && screen === 'play') { screen = 'won'; saveBest(world); best = loadBest(); }
-      }
-    } else {
-      input.read(world); // keep aim fresh while paused / on end screens
-    }
-
-    drawFrame(world, screen, ui, best);
-  }
+  newGame(seed);
   requestAnimationFrame(frame);
 }

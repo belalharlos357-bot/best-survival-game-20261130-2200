@@ -1,185 +1,254 @@
-// The Sporewood's creatures and their behaviour:
-//  - Thornback: a spined boar-beast. By day it keeps to the deep wood; at night it
-//    hunts the forager but will not cross firelight — it circles the light and lunges
-//    when the forager strays near the edge.
-//  - Wisp: a drifting cold light. It floats over walls, homes in slowly, and drains
-//    warmth on contact. Firelight dims and slows it.
-//  - Glowhare: harmless prey. Flees the forager; drops meat.
+// Creature behaviour. Each species answers the tide differently:
+// crabs work the pools, hounds own the dry sand and drown out of the flood,
+// jellydrifts ride the water in, and the Old One Below only surfaces when
+// night, deep water and a storm agree.
 
-import { CREATURE, FIRE, WALL } from './config.js';
-import { clamp, dist, range } from './rng.js';
+import { WORLD, SPAWN, SURVIVAL } from './config.js';
+import { CREATURES } from './data.js';
+import { elevationAt, isSeaWater, isDeepWater, darknessAt, addFloater, spawnParticle } from './world.js';
+import { clamp, dist2 } from './rng.js';
 
-export function makeCreature(kind, x, y) {
-  const stats = CREATURE[kind];
-  return {
-    kind, x, y, vx: 0, vy: 0,
-    hp: stats.hp, maxHp: stats.hp,
-    radius: stats.radius,
-    facing: 0, walkPhase: Math.random() * 6.28,
-    state: 'wander', stateTime: 0,
-    wanderAngle: Math.random() * 6.28,
-    hurtFlash: 0, lungeCd: 0, touchCd: 0,
-    dead: false, deathTime: 0,
+export function spawnCreatures(state) {
+  const rng = state.rng;
+  const place = (type, accept) => {
+    for (let tries = 0; tries < 80; tries++) {
+      const x = 60 + rng() * (WORLD.width - 120);
+      const y = 60 + rng() * (WORLD.height - 120);
+      if (!accept(elevationAt(state, x, y))) continue;
+      const def = CREATURES[type];
+      state.creatures.push({
+        type, x, y, hp: def.hp, maxHp: def.hp,
+        vx: 0, vy: 0, angle: rng() * Math.PI * 2,
+        state: 'wander', timer: rng() * 3, hurtFlash: 0,
+        homeX: x, homeY: y, phase: rng() * Math.PI * 2,
+      });
+      return;
+    }
   };
+  for (let i = 0; i < SPAWN.crabs; i++) place('tidecrab', (e) => e > 0.24 && e < 0.46);
+  for (let i = 0; i < SPAWN.hounds; i++) place('shorehound', (e) => e > 0.52);
+  for (let i = 0; i < SPAWN.jellies; i++) place('jellydrift', (e) => e < 0.30);
+  for (let i = 0; i < SPAWN.gulls; i++) place('gull', () => true);
 }
 
-/** Push a creature out of walls and the world border (wisps fly over walls). */
-function collide(c, world) {
-  const r = c.radius;
-  c.x = clamp(c.x, world.border + r, world.width - world.border - r);
-  c.y = clamp(c.y, world.border + r, world.height - world.border - r);
-  if (c.kind === 'wisp') return;
-  for (const s of world.structures) {
-    if (s.kind !== 'wall' || s.hp <= 0) continue;
-    const d = dist(c.x, c.y, s.x, s.y);
-    const min = r + WALL.radius;
-    if (d > 0.01 && d < min) {
-      c.x = s.x + ((c.x - s.x) / d) * min;
-      c.y = s.y + ((c.y - s.y) / d) * min;
-      // A thornback stuck against a wall chews it.
-      if (c.kind === 'thornback' && c.state === 'hunt') s.hp -= 9 * world.dt;
+export function ensureLeviathan(state) {
+  const night = darknessAt(state.dayPhase) > 0.7;
+  const stormy = state.weather === 'storm';
+  const exists = state.creatures.some((c) => c.type === 'leviathan');
+  if (!exists && night && (stormy || state.flags.beaconLit)) {
+    // Surface in deep water west of the player.
+    const p = state.player;
+    let x = clamp(p.x - 420, 80, WORLD.width - 80);
+    let y = clamp(p.y, 80, WORLD.height - 80);
+    for (let tries = 0; tries < 40 && !isDeepWater(state, x, y); tries++) {
+      x = clamp(x - 60, 60, WORLD.width - 60);
+      y = clamp(y + (state.rng() - 0.5) * 160, 60, WORLD.height - 60);
     }
+    const def = CREATURES.leviathan;
+    state.creatures.push({
+      type: 'leviathan', x, y, hp: def.hp, maxHp: def.hp,
+      vx: 0, vy: 0, angle: 0, state: 'circle', timer: 0, hurtFlash: 0,
+      homeX: x, homeY: y, phase: 0,
+    });
+    addFloater(state, p.x, p.y - 60, 'SOMETHING MOVES BELOW', '#a8ecff');
+  }
+  if (exists && !night) {
+    state.creatures = state.creatures.filter((c) => c.type !== 'leviathan');
   }
 }
 
-/** Is (x, y) inside any lit campfire or lantern light? Returns the strongest light 0..1. */
-export function lightAt(world, x, y) {
-  let best = 0;
-  for (const s of world.structures) {
-    if (s.kind === 'campfire' && s.fuel > 0) {
-      const t = 1 - dist(x, y, s.x, s.y) / FIRE.campfireRadius;
-      if (t > best) best = t;
-    } else if (s.kind === 'lantern') {
-      const t = 1 - dist(x, y, s.x, s.y) / FIRE.lanternRadius;
-      if (t > best) best = t * 0.8;
-    }
-  }
-  return clamp(best, 0, 1);
+function moveToward(c, tx, ty, speed, dt) {
+  const dx = tx - c.x;
+  const dy = ty - c.y;
+  const d = Math.hypot(dx, dy) || 1;
+  c.vx = (dx / d) * speed;
+  c.vy = (dy / d) * speed;
+  c.angle = Math.atan2(dy, dx);
+  c.x += c.vx * dt;
+  c.y += c.vy * dt;
+  return d;
 }
 
-function updateThornback(c, world, dt) {
-  const p = world.player;
-  const stats = CREATURE.thornback;
-  const d = dist(c.x, c.y, p.x, p.y);
-  const night = world.phase === 'night' || world.phase === 'dusk';
-  c.lungeCd -= dt;
-
-  if (c.state === 'lunge') {
-    c.stateTime -= dt;
-    if (c.stateTime <= 0) { c.state = 'hunt'; c.lungeCd = 1.6; }
-  } else if (night && d < stats.sight) {
-    c.state = 'hunt';
-    const myLight = lightAt(world, c.x, c.y);
-    const playerLight = lightAt(world, p.x, p.y);
-    const toPlayer = Math.atan2(p.y - c.y, p.x - c.x);
-    if (playerLight > 0.05 && d > 46) {
-      // Circle the firelight, looking for a way in.
-      const orbit = toPlayer + Math.PI / 2 * (c.orbitDir || 1);
-      c.vx = Math.cos(orbit) * stats.speed * 0.55;
-      c.vy = Math.sin(orbit) * stats.speed * 0.55;
-      c.facing = toPlayer;
-      if (d < 120 && c.lungeCd <= 0 && myLight < 0.35) {
-        c.state = 'lunge'; c.stateTime = 0.42;
-        c.vx = Math.cos(toPlayer) * stats.lungeSpeed;
-        c.vy = Math.sin(toPlayer) * stats.lungeSpeed;
-      }
-    } else {
-      c.vx = Math.cos(toPlayer) * stats.speed;
-      c.vy = Math.sin(toPlayer) * stats.speed;
-      c.facing = toPlayer;
-    }
-  } else {
-    c.state = 'wander';
-    c.stateTime -= dt;
-    if (c.stateTime <= 0) { c.stateTime = range(world.rng, 1.5, 4); c.wanderAngle = range(world.rng, 0, 6.28); }
-    c.vx = Math.cos(c.wanderAngle) * stats.speed * 0.3;
-    c.vy = Math.sin(c.wanderAngle) * stats.speed * 0.3;
-    c.facing = c.wanderAngle;
+function wander(c, state, dt, speed, roam = 130) {
+  c.timer -= dt;
+  if (c.timer <= 0) {
+    c.timer = 1.2 + state.rng() * 2.4;
+    c.wx = c.homeX + (state.rng() - 0.5) * roam * 2;
+    c.wy = c.homeY + (state.rng() - 0.5) * roam * 2;
   }
-
-  // Bite: contact hurts the forager (their invulnerability window spaces the hits).
-  if (d < c.radius + p.radius + 4 && c.state !== 'wander') {
-    world.hurtPlayer(stats.damage, c.x, c.y);
-  }
+  if (c.wx !== undefined) moveToward(c, c.wx, c.wy, speed * 0.45, dt);
 }
 
-function updateWisp(c, world, dt) {
-  const p = world.player;
-  const stats = CREATURE.wisp;
-  const d = dist(c.x, c.y, p.x, p.y);
-  const light = lightAt(world, c.x, c.y);
-  const toPlayer = Math.atan2(p.y - c.y, p.x - c.x);
-  const drift = Math.sin(world.time * 1.7 + c.walkPhase) * 0.7;
-  const speed = stats.speed * (1 - light * 0.55);
-  if (d > 26) {
-    c.vx = Math.cos(toPlayer + drift * 0.4) * speed;
-    c.vy = Math.sin(toPlayer + drift * 0.4) * speed;
-  } else {
-    // Hover on the forager, drinking warmth.
-    c.vx = Math.cos(toPlayer + Math.PI / 2) * 30;
-    c.vy = Math.sin(toPlayer + Math.PI / 2) * 30;
-    p.warmth = Math.max(0, p.warmth - stats.warmthDrain * dt * (1 - light * 0.7));
-    if (world.rng() < dt * 6) world.spawnParticle(p.x, p.y - 10, 'frost');
+function nearFirelight(state, x, y, extra = 0) {
+  for (const b of state.buildings) {
+    if (b.type === 'campfire' && (b.fuel ?? 0) > 0 && dist2(x, y, b.x, b.y) < (170 + extra) ** 2) return true;
+    if (b.type === 'beacon' && state.flags.beaconLit && dist2(x, y, b.x, b.y) < (260 + extra) ** 2) return true;
   }
-  c.facing = toPlayer;
-}
-
-function updateGlowhare(c, world, dt) {
-  const p = world.player;
-  const stats = CREATURE.glowhare;
-  const d = dist(c.x, c.y, p.x, p.y);
-  if (d < 150) {
-    const away = Math.atan2(c.y - p.y, c.x - p.x);
-    const hop = 0.55 + 0.45 * Math.sin(world.time * 9 + c.walkPhase);
-    c.vx = Math.cos(away) * stats.fleeSpeed * hop;
-    c.vy = Math.sin(away) * stats.fleeSpeed * hop;
-    c.facing = away;
-    c.state = 'flee';
-  } else {
-    c.stateTime -= dt;
-    if (c.stateTime <= 0) { c.stateTime = range(world.rng, 1, 3.5); c.wanderAngle = range(world.rng, 0, 6.28); }
-    const hop = Math.max(0, Math.sin(world.time * 5 + c.walkPhase));
-    c.vx = Math.cos(c.wanderAngle) * stats.speed * hop * 0.6;
-    c.vy = Math.sin(c.wanderAngle) * stats.speed * hop * 0.6;
-    c.facing = c.wanderAngle;
-    c.state = 'wander';
-  }
-}
-
-/** Advance every creature one step; remove the long-dead, drop meat for the freshly dead. */
-export function updateCreatures(world, dt) {
-  for (const c of world.creatures) {
-    if (c.dead) { c.deathTime += dt; continue; }
-    c.hurtFlash = Math.max(0, c.hurtFlash - dt * 6);
-    if (c.kind === 'thornback') updateThornback(c, world, dt);
-    else if (c.kind === 'wisp') updateWisp(c, world, dt);
-    else updateGlowhare(c, world, dt);
-    c.x += c.vx * dt;
-    c.y += c.vy * dt;
-    c.walkPhase += dt * (2 + Math.hypot(c.vx, c.vy) * 0.05);
-    collide(c, world);
-  }
-  world.creatures = world.creatures.filter((c) => !(c.dead && c.deathTime > 1.2));
-}
-
-/** Damage a creature (spear/bare hands); knockback away from (fromX, fromY). Returns true if it died. */
-export function damageCreature(world, c, amount, fromX, fromY) {
-  if (c.dead) return false;
-  c.hp -= amount;
-  c.hurtFlash = 1;
-  const d = Math.max(1, dist(c.x, c.y, fromX, fromY));
-  const push = c.kind === 'wisp' ? 60 : 130;
-  c.x += ((c.x - fromX) / d) * push * 0.12;
-  c.y += ((c.y - fromY) / d) * push * 0.12;
-  world.spawnBurst(c.x, c.y, c.kind === 'wisp' ? 'spark' : 'leaf', 7);
-  if (c.hp <= 0) {
-    c.dead = true;
-    c.deathTime = 0;
-    world.stats.kills += 1;
-    const meat = CREATURE[c.kind].meat || 0;
-    for (let i = 0; i < meat; i++) world.dropItem('meat', c.x + range(world.rng, -14, 14), c.y + range(world.rng, -14, 14));
-    world.addFloater(c.x, c.y - 24, c.kind === 'glowhare' ? 'Glowhare down' : 'Beast felled', '#ffd98a');
-    return true;
-  }
+  const p = state.player;
+  if (p && p.tools.lantern && dist2(x, y, p.x, p.y) < (150 + extra) ** 2) return true;
   return false;
+}
+
+export function updateCreatures(state, dt) {
+  const p = state.player;
+  const dark = darknessAt(state.dayPhase);
+  ensureLeviathan(state);
+  for (let i = state.creatures.length - 1; i >= 0; i--) {
+    const c = state.creatures[i];
+    const def = CREATURES[c.type];
+    c.hurtFlash = Math.max(0, c.hurtFlash - dt * 4);
+    c.phase += dt * 3;
+    const dPlayer = Math.hypot(p.x - c.x, p.y - c.y);
+    const inWater = isSeaWater(state, c.x, c.y);
+
+    if (c.type === 'tidecrab') {
+      if (dPlayer < 90) {
+        // Flee sideways, crab-fashion.
+        const away = Math.atan2(c.y - p.y, c.x - p.x) + Math.PI / 2;
+        c.x += Math.cos(away) * def.speed * dt;
+        c.y += Math.sin(away) * def.speed * dt;
+        c.angle = away;
+      } else wander(c, state, dt, def.speed, 90);
+      // Crabs retreat to pool edges as the flood rises.
+      if (inWater && state.tideTrend > 0) moveToward(c, c.x + 40, c.y - 20, def.speed * 0.6, dt);
+    } else if (c.type === 'shorehound') {
+      const bold = dark > 0.45 || state.dayPhase > 0.62;
+      const playerInWater = isSeaWater(state, p.x, p.y) && !p.onRaft;
+      if (inWater) {
+        // Hounds cannot swim: scramble for dry sand.
+        moveToward(c, c.x + 90, c.y - 40, def.speed * 0.8, dt);
+        c.hp -= dt * 2;
+      } else if (bold && dPlayer < 330 && !playerInWater) {
+        if (nearFirelight(state, c.x, c.y) && dPlayer > 70) {
+          // Circle the firelight, waiting for it to die.
+          const a = Math.atan2(c.y - p.y, c.x - p.x) + dt * 0.7;
+          moveToward(c, p.x + Math.cos(a) * 150, p.y + Math.sin(a) * 150, def.speed, dt);
+        } else {
+          moveToward(c, p.x, p.y, def.speed, dt);
+          if (dPlayer < def.radius + 16 && p.hurtCooldown <= 0) {
+            hurtPlayer(state, SURVIVAL.houndDamage, c.x, c.y);
+          }
+        }
+      } else wander(c, state, dt, def.speed, 180);
+    } else if (c.type === 'jellydrift') {
+      // Ride the tide: pushed inland while flooding, seaward while ebbing.
+      const drift = state.tideTrend * 9000;
+      c.x += clamp(drift, -26, 26) * dt;
+      c.y += Math.sin(c.phase * 0.6) * 9 * dt;
+      if (!inWater) moveToward(c, c.x - 120, c.y, def.speed, dt);
+      if (dPlayer < def.radius + 14 && p.hurtCooldown <= 0 && !p.onRaft) {
+        hurtPlayer(state, SURVIVAL.jellyStingDamage, c.x, c.y);
+        p.slowTimer = SURVIVAL.jellyStingSlow;
+        addFloater(state, p.x, p.y - 30, 'STUNG!', '#7fe8d8');
+      }
+    } else if (c.type === 'leviathan') {
+      c.timer -= dt;
+      if (c.state === 'circle') {
+        const a = c.phase * 0.24;
+        const cx = p.onRaft ? p.x : clamp(p.x - 160, 100, WORLD.width - 100);
+        moveToward(c, cx + Math.cos(a) * 190, p.y + Math.sin(a) * 150, def.speed * 0.7, dt);
+        if (c.timer <= 0) { c.state = 'lunge'; c.timer = 1.6; }
+      } else if (c.state === 'lunge') {
+        moveToward(c, p.x, p.y, def.speed * 2.1, dt);
+        if (dPlayer < def.radius + 18 && p.hurtCooldown <= 0) {
+          hurtPlayer(state, SURVIVAL.leviathanDamage, c.x, c.y);
+          if (p.onRaft) damageRaft(state, 26);
+          c.state = 'circle'; c.timer = 5 + state.rng() * 3;
+        }
+        if (c.timer <= 0) { c.state = 'circle'; c.timer = 4 + state.rng() * 3; }
+      }
+      if (!isDeepWater(state, c.x, c.y)) moveToward(c, c.x - 200, c.y, def.speed, dt);
+    } else if (c.type === 'gull') {
+      wander(c, state, dt, def.speed, 320);
+      c.y += Math.sin(c.phase * 2.2) * 12 * dt;
+    }
+
+    c.x = clamp(c.x, 24, WORLD.width - 24);
+    c.y = clamp(c.y, 24, WORLD.height - 24);
+
+    if (c.hp <= 0) {
+      killCreature(state, c);
+      state.creatures.splice(i, 1);
+    }
+  }
+  respawnAmbient(state, dt);
+}
+
+function respawnAmbient(state, dt) {
+  state._respawnTimer = (state._respawnTimer ?? 0) - dt;
+  if (state._respawnTimer > 0) return;
+  state._respawnTimer = 12;
+  const count = (t) => state.creatures.filter((c) => c.type === t).length;
+  const rng = state.rng;
+  const addOne = (type, accept) => {
+    for (let tries = 0; tries < 40; tries++) {
+      const x = 60 + rng() * (WORLD.width - 120);
+      const y = 60 + rng() * (WORLD.height - 120);
+      if (!accept(elevationAt(state, x, y))) continue;
+      const def = CREATURES[type];
+      state.creatures.push({
+        type, x, y, hp: def.hp, maxHp: def.hp, vx: 0, vy: 0,
+        angle: rng() * Math.PI * 2, state: 'wander', timer: 1,
+        hurtFlash: 0, homeX: x, homeY: y, phase: rng() * 6,
+      });
+      return;
+    }
+  };
+  if (count('tidecrab') < SPAWN.crabs) addOne('tidecrab', (e) => e > 0.24 && e < 0.46);
+  if (count('shorehound') < SPAWN.hounds) addOne('shorehound', (e) => e > 0.52);
+  if (count('jellydrift') < SPAWN.jellies) addOne('jellydrift', (e) => e < 0.30);
+}
+
+export function hurtPlayer(state, damage, fromX, fromY) {
+  const p = state.player;
+  if (p.hurtCooldown > 0 || state.flags.dead) return;
+  p.health -= damage;
+  p.hurtCooldown = 0.75;
+  const a = Math.atan2(p.y - fromY, p.x - fromX);
+  p.x += Math.cos(a) * 18;
+  p.y += Math.sin(a) * 18;
+  addFloater(state, p.x, p.y - 34, `-${Math.round(damage)} HP`, '#e2483d');
+  spawnParticle(state, p.x, p.y, 'splash');
+  if (p.health <= 0) {
+    p.health = 0;
+    state.flags.dead = true;
+  }
+}
+
+function damageRaft(state, damage) {
+  const raft = state.buildings.find((b) => b.type === 'raft' && state.player.onRaft === b);
+  if (raft) {
+    raft.hp -= damage;
+    addFloater(state, raft.x, raft.y - 40, 'RAFT CRACKING!', '#f2c94c');
+    if (raft.hp <= 0) {
+      state.player.onRaft = null;
+      state.buildings = state.buildings.filter((b) => b !== raft);
+      addFloater(state, state.player.x, state.player.y - 40, 'THE RAFT IS GONE', '#e2483d');
+    }
+  }
+}
+
+export function killCreature(state, c) {
+  const def = CREATURES[c.type];
+  state.stats.kills += 1;
+  for (const [item, n] of Object.entries(def.drops)) {
+    for (let i = 0; i < n; i++) {
+      state.pickups.push({
+        item, x: c.x + (state.rng() - 0.5) * 30, y: c.y + (state.rng() - 0.5) * 30,
+        bob: state.rng() * 6,
+      });
+    }
+  }
+  addFloater(state, c.x, c.y - 26, def.name.toUpperCase() + ' DOWN', '#f3e9cf');
+  for (let i = 0; i < 6; i++) spawnParticle(state, c.x, c.y, 'splash');
+  if (c.type === 'leviathan') addFloater(state, c.x, c.y - 50, 'IT DROPS A PEARL OF LIGHT', '#a8ecff');
+}
+
+export function damageCreature(state, c, damage, fromX, fromY) {
+  c.hp -= damage;
+  c.hurtFlash = 1;
+  const a = Math.atan2(c.y - fromY, c.x - fromX);
+  c.x += Math.cos(a) * 14;
+  c.y += Math.sin(a) * 14;
+  addFloater(state, c.x, c.y - 24, `-${Math.round(damage)}`, '#ffd9a0');
 }

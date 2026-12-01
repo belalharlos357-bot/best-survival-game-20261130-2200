@@ -1,90 +1,98 @@
-// Keyboard and mouse, folded into one input object the simulation reads each tick.
-// Movement: WASD / arrows. Gather: hold E or right mouse. Attack: left mouse / Space.
-// Eat: Q. Craft panel: C. Buildables are placed with the mouse while the panel is open.
+// Keyboard and mouse input, translated into one intent object per frame
+// so the simulation never touches the DOM.
 
-export function makeInput(canvas) {
+export function createInput(canvas) {
   const keys = new Set();
-  const state = {
-    mouseX: 640, mouseY: 360, mouseDown: false, rightDown: false,
-    attackQueued: false, eatQueued: false, gatherPressed: false,
-    craftToggled: false, pauseToggled: false, confirmQueued: false, muteToggled: false,
-    restartQueued: false,
-    craftChoice: -1, // number-key recipe pick while the panel is open
+  const input = {
+    moveX: 0, moveY: 0, sprint: false,
+    gather: false, attack: false, eat: false, drink: false,
+    board: false, fuel: false,
+    aimX: null, aimY: null,
+    mouseX: 0, mouseY: 0, mouseDown: false, clicked: false,
+    craftToggle: false, craftKey: null, pauseToggle: false,
+    restart: false, confirm: false, cancel: false, muteToggle: false,
+  };
+  let eatQueued = false;
+  let boardQueued = false;
+  let fuelQueued = false;
+  let craftQueued = false;
+  let pauseQueued = false;
+  let restartQueued = false;
+  let confirmQueued = false;
+  let cancelQueued = false;
+  let muteQueued = false;
+  let craftKeyQueued = null;
+  let clickQueued = false;
+
+  const craftKeys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '='];
+
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    keys.add(k);
+    if (k === 'q') eatQueued = true;
+    if (k === ' ') { boardQueued = true; e.preventDefault(); }
+    if (k === 'r' && !e.repeat) restartQueued = true;
+    if (k === 'c' && !e.repeat) craftQueued = true;
+    if (k === 'p' && !e.repeat) pauseQueued = true;
+    if (k === 'escape' && !e.repeat) { pauseQueued = true; cancelQueued = true; }
+    if (k === 'enter' && !e.repeat) confirmQueued = true;
+    if (k === 'm' && !e.repeat) muteQueued = true;
+    if (k === 'x' && !e.repeat) fuelQueued = true;
+    if (craftKeys.includes(k) && !e.repeat) craftKeyQueued = craftKeys.indexOf(k);
+    if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) e.preventDefault();
+  });
+  window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+
+  canvas.addEventListener('mousemove', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    input.mouseX = ((e.clientX - rect.left) / rect.width) * canvas.width;
+    input.mouseY = ((e.clientY - rect.top) / rect.height) * canvas.height;
+  });
+  canvas.addEventListener('mousedown', (e) => {
+    if (e.button === 0) { input.mouseDown = true; clickQueued = true; }
+    if (e.button === 2) input.gatherHeld = true;
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 0) input.mouseDown = false;
+    if (e.button === 2) input.gatherHeld = false;
+  });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  input.poll = (camera) => {
+    input.moveX = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
+    input.moveY = (keys.has('s') || keys.has('arrowdown') ? 1 : 0) - (keys.has('w') || keys.has('arrowup') ? 1 : 0);
+    input.sprint = keys.has('shift');
+    input.gather = keys.has('e') || !!input.gatherHeld;
+    input.attack = input.mouseDown;
+    input.drink = keys.has('f');
+    input.eat = eatQueued; eatQueued = false;
+    input.board = boardQueued; boardQueued = false;
+    input.fuel = fuelQueued; fuelQueued = false;
+    input.craftToggle = craftQueued; craftQueued = false;
+    input.pauseToggle = pauseQueued; pauseQueued = false;
+    input.restart = restartQueued; restartQueued = false;
+    input.confirm = confirmQueued; confirmQueued = false;
+    input.cancel = cancelQueued; cancelQueued = false;
+    input.muteToggle = muteQueued; muteQueued = false;
+    input.craftKey = craftKeyQueued; craftKeyQueued = null;
+    input.clicked = clickQueued; clickQueued = false;
+    if (camera) {
+      input.aimX = input.mouseX + camera.x;
+      input.aimY = input.mouseY + camera.y;
+    }
+    return input;
   };
 
-  function canvasPos(event) {
-    const rect = canvas.getBoundingClientRect();
-    return {
-      x: ((event.clientX - rect.left) / rect.width) * canvas.width,
-      y: ((event.clientY - rect.top) / rect.height) * canvas.height,
-    };
-  }
+  return input;
+}
 
-  window.addEventListener('keydown', (event) => {
-    const k = event.key.toLowerCase();
-    if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) event.preventDefault();
-    if (!keys.has(k)) {
-      if (k === ' ') state.attackQueued = true;
-      if (k === 'q') state.eatQueued = true;
-      if (k === 'e') state.gatherPressed = true;
-      if (k === 'c') state.craftToggled = true;
-      if (k === 'p' || k === 'escape') state.pauseToggled = true;
-      if (k === 'm') state.muteToggled = true;
-      if (k === 'r') state.restartQueued = true;
-      if (k === 'enter') state.confirmQueued = true;
-      const digit = parseInt(k, 10);
-      if (digit >= 1 && digit <= 7) state.craftChoice = digit - 1;
-    }
-    keys.add(k);
-  });
-  window.addEventListener('keyup', (event) => keys.delete(event.key.toLowerCase()));
-  window.addEventListener('blur', () => keys.clear());
-
-  canvas.addEventListener('mousemove', (event) => {
-    const pos = canvasPos(event);
-    state.mouseX = pos.x;
-    state.mouseY = pos.y;
-  });
-  canvas.addEventListener('mousedown', (event) => {
-    const pos = canvasPos(event);
-    state.mouseX = pos.x;
-    state.mouseY = pos.y;
-    if (event.button === 0) { state.mouseDown = true; state.attackQueued = true; state.confirmQueued = true; }
-    if (event.button === 2) { state.rightDown = true; state.gatherPressed = true; }
-  });
-  window.addEventListener('mouseup', (event) => {
-    if (event.button === 0) state.mouseDown = false;
-    if (event.button === 2) state.rightDown = false;
-  });
-  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
-
+export function emptyInput() {
   return {
-    state,
-    /** Fold the raw state into one tick of simulation input; consumes queued edge actions. */
-    read(world) {
-      const cam = world.camera;
-      const aimX = state.mouseX + cam.x - canvas.width / 2;
-      const aimY = state.mouseY + cam.y - canvas.height / 2;
-      const input = {
-        moveX: (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0),
-        moveY: (keys.has('s') || keys.has('arrowdown') ? 1 : 0) - (keys.has('w') || keys.has('arrowup') ? 1 : 0),
-        sprint: keys.has('shift'),
-        gather: keys.has('e') || state.rightDown,
-        gatherPressed: state.gatherPressed,
-        attack: state.attackQueued,
-        eat: state.eatQueued,
-        aimX, aimY,
-      };
-      state.attackQueued = false;
-      state.eatQueued = false;
-      state.gatherPressed = false;
-      return input;
-    },
-    /** Consume a one-shot UI flag (craft toggle, pause, confirm, mute, recipe choice). */
-    take(flag) {
-      const v = state[flag];
-      state[flag] = flag === 'craftChoice' ? -1 : false;
-      return v;
-    },
+    moveX: 0, moveY: 0, sprint: false, gather: false, attack: false,
+    eat: false, drink: false, board: false, fuel: false,
+    aimX: null, aimY: null, mouseX: 0, mouseY: 0, mouseDown: false,
+    clicked: false, craftToggle: false, craftKey: null,
+    pauseToggle: false, restart: false, confirm: false, cancel: false,
+    muteToggle: false,
   };
 }

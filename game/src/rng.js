@@ -1,65 +1,69 @@
-// Seeded random helpers. The whole world is generated from one seed so a given
-// seed always grows the same Sporewood (the screenshot scenes rely on that).
+// Seeded randomness. The whole simulation draws from these streams so a
+// screenshot scene replays identically in the browser and in the Node
+// screenshot renderer.
 
-/** mulberry32: tiny deterministic PRNG, returns a function giving floats in [0, 1). */
-export function makeRng(seed) {
-  let state = (seed >>> 0) || 1;
+export function mulberry32(seed) {
+  let a = seed >>> 0;
   return function next() {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-/** Float in [min, max). */
-export function range(rng, min, max) {
-  return min + rng() * (max - min);
+export function hash2(x, y, seed) {
+  let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul(seed | 0, 1442695041);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-/** Integer in [min, max]. */
-export function intRange(rng, min, max) {
-  return min + Math.floor(rng() * (max - min + 1));
+export function valueNoise(x, y, seed) {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const xf = x - xi;
+  const yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf);
+  const v = yf * yf * (3 - 2 * yf);
+  const a = hash2(xi, yi, seed);
+  const b = hash2(xi + 1, yi, seed);
+  const c = hash2(xi, yi + 1, seed);
+  const d = hash2(xi + 1, yi + 1, seed);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
 
-/** One element of `list`, chosen by rng. */
-export function pick(rng, list) {
-  return list[Math.floor(rng() * list.length)];
+export function fbm(x, y, seed, octaves = 4) {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * valueNoise(x * freq, y * freq, seed + i * 101);
+    norm += amp;
+    amp *= 0.5;
+    freq *= 2.1;
+  }
+  return sum / norm;
 }
 
-/** True with probability p. */
-export function chance(rng, p) {
-  return rng() < p;
+export function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
 }
 
-/** Clamp v into [min, max]. */
-export function clamp(v, min, max) {
-  return v < min ? min : v > max ? max : v;
-}
-
-/** Linear interpolation. */
 export function lerp(a, b, t) {
   return a + (b - a) * t;
 }
 
-/** Smooth 0..1 ramp between edge0 and edge1. */
-export function smoothstep(edge0, edge1, x) {
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
+export function dist2(ax, ay, bx, by) {
+  const dx = ax - bx;
+  const dy = ay - by;
+  return dx * dx + dy * dy;
 }
 
-/** Euclidean distance between two points. */
-export function dist(ax, ay, bx, by) {
-  const dx = bx - ax;
-  const dy = by - ay;
-  return Math.sqrt(dx * dx + dy * dy);
-}
-
-/** Shortest signed angle from a to b, in (-PI, PI]. */
-export function angleDiff(a, b) {
+export function angleLerp(a, b, t) {
   let d = (b - a) % (Math.PI * 2);
   if (d > Math.PI) d -= Math.PI * 2;
   if (d < -Math.PI) d += Math.PI * 2;
-  return d;
+  return a + d * t;
 }
