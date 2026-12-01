@@ -1,108 +1,91 @@
-# SPOREWOOD — build note (best-survival-game-20261130-2200)
+# TIDEWARDEN — build note
 
-Deadline 2026-12-01T22:00:00Z (Dec 2 06:00 CST). $100 pot, 50 paid places.
-Blind rounds: the judge sees a contact sheet of the 4 screenshots (cover =
-first by name, fitted 768×480, others small beneath) plus a short source
-outline (file paths + first declarations). Screenshots dominate the verdict.
+Entry for make.fun `best-survival-game-20261130-2200` (best survival game,
+$100 pot, 50 paid). Built fresh to replace the SPOREWOOD entry (blind round 3:
+rank 645/7488, outside the top-200 final-heat cut).
 
-## Kit rules that shaped the build
+## Differentiator
 
-- Static files under `game/`, no build step, zero network requests; every
-  reference a `data:` URI or a file inside `game/`.
-- `main.ts` (Node 22, stdlib only) copies `game/` + `screenshots/` to `/output`
-  and writes `dossier.json` via the kit's `buildDossier` (vendor/makefun-game.ts
-  unchanged). Runs twice — byte-identical output verified.
-- Screenshots: 3–4 PNG/JPEG, ≤256 KiB, long side ≤1280, short side ≥480.
-  Ours: 4 JPEGs at 1280×720, 59–91 KiB.
-- Judge criteria, in order: (1) complete survival game shown in screenshots —
-  character on a world with day and night, health + hunger readouts, small
-  inventory, something gathered and something built, a threat on screen;
-  (2) fun/depth — gather→craft→answers danger, day-night rhythm, resource
-  trade-offs; (3) feel/polish; (4) look/originality — weather, light, mood,
-  distinct creatures, HUD in the world's art; (5) structure — one clear job
-  per file, named for what they do.
-- Final heat seats: top 200 on the dev board. Dev judging is against 4 house
-  games + 3 rungs; the starter is house game #2.
+**Tide survival.** The coast floods and drains on a 180-second tide clock.
+Low tide exposes tide pools, shell beds and driftwood; the flood drowns the
+flats, uncovers tide pearls, carries in stinging jellydrifts, and drives the
+land predators off ground they cannot swim. The same camp reads two ways in
+the contact sheet: dry at low water (screenshot 2), standing on stilts in
+the flood with its fire drowned (screenshot 3). Every system answers the
+tide: stilt huts and tide fences are flood-proof, campfires are not, the
+raft turns the flood into a road, and the win condition — light a signal
+beacon with the storm-night leviathan's pearl and hold it until dawn — can
+only be reached by playing both halves of the cycle.
 
-## Field study (8,452 entries, titles sampled from the detail JSON)
+## Systems
 
-The field is saturated with one formula: "Emberfall / Emberwild / Ember-… —
-survive the night: gather by day, craft fire + walls, wolves at night"
-(Emberfall alone appears dozens of times; wolves + firelight is the modal
-threat). Against criterion 4 (originality) that is a crowded lane, so
-SPOREWOOD keeps the proven survival loop but changes the skin, palette and
-creatures: a bioluminescent fungal wood (teal/violet glow vs warm firelight),
-Thornbacks (spined boar-beasts that circle light and lunge) and Wisps
-(warmth-drinking cold lights that fly over walls) instead of wolves, Glowhares
-as prey, spore rain as weather, and a third meter — warmth — so fire is a
-resource decision (burn timber for warmth/safety vs save it for walls), which
-is criterion 2's "spend one resource to save another" made literal. Sprinting
-also spends hunger. Names, art and sounds are all original; nothing copies a
-commercial game.
+- Seeded procedural coast (heightmap: open sea, shallows, tide flats with
+  standing pools, beach, dune meadow, high ground) — `?seed=<n>` regrows it
+- Tide clock + day/night cycle + weather (clear / rain / storm; storms raise
+  the flood and bring lightning)
+- Health, hunger, thirst; sprinting, swimming, deep-water cold, rain
+  drinking, fire/hut regeneration
+- 15 items, 3 tools, 12 recipes (craft, cook at a lit fire, build with
+  placement rules: rafts need water, beacons need high ground)
+- 5 buildings: campfire (burns fuel, drowns), stilt hut (flood-proof rest),
+  raft (vehicle), tide fence, signal beacon
+- 5 creatures with distinct tide answers: tidecrab (pool prey, flees
+  sideways), shorehound (dusk land predator, circles firelight, cannot
+  swim), jellydrift (flood-borne stinger, drops lantern glowgel), gull
+  (ambient fish marker), the Old One Below (storm-night leviathan boss:
+  circles, lunges, cracks rafts, drops the beacon pearl)
+- 7-step objective chain; two win paths (beacon night, or survive 5 nights)
+- HUD: vitals bars, day arc, tide gauge with trend arrow and plain-language
+  flood warning, objective banner, pack hotbar with counts, coast minimap,
+  craft panel with live costs, placement ghost, message banners
+- Keyboard + mouse (WASD, mouse aim, hold-E gather, click attack, C craft,
+  Q eat, F drink rain, Space raft, X stoke fire), pause, restart, mute
+- Synthesized WebAudio: surf swell, splashes, stings, gulls, thunder
+- Title, pause, death and rescue screens with run statistics
 
-## The game
+## How the screenshots were rendered
 
-- World 2600×1800, seeded procedural placement (glowcap trees, crystal rocks,
-  sporecap bushes, brambles, glowcap clusters, a pond, 520 decor pieces).
-- Cycle: dawn 18s / day 120s / dusk 22s / night 95s. Win at 7 nights, then
-  endless. Night spawns scale with the day; rain rolls at dawn (40%).
-- Gather (hold E): 5 node types, regrowth (rain boosts mushrooms), axe doubles
-  speed. Craft: Shard Axe, Thorn Spear, Campfire (fuel-burning light/safety),
-  Glow Lantern (permanent weak light), Bramble Wall (blocks + gets chewed),
-  Lean-to (faster mending), Roast Meal (cooked at fire).
-- Combat: mouse-aimed spear arc with knockback, hit particles, hurt flash,
-  invulnerability window; off-screen danger arrows + minimap (criterion 3:
-  danger reads before it arrives). Camera leads toward the aim point.
-- Presentation: canvas-drawn sprites with shadows and walk cycles, dynamic
-  night lighting (punched light holes + warm overlay), dawn/dusk washes, rain
-  streaks/splashes, particles, floating pickup text, synthesized WebAudio SFX
-  + ambient pad, HUD in the world's palette (bars, sun/moon dial with 7 night
-  pips, hotbar with icons/counts, craft panel with costs/blockers, context
-  hints, toasts, minimap).
-- Screens: title (live world behind), pause, game over (stats + score),
-  victory (endless or new run). Best score in localStorage (guarded).
+Screenshots are real renders of the game's own code. `game/src/shots.js`
+builds four seeded game states with the production simulation (posed at
+decisive moments: low-tide pool gathering, dry camp with the craft panel
+open, the same camp flooded with the warden aboard the raft, storm night
+with beacon lit and leviathan lunging). `tools/render-shots.mjs` draws them
+through `game/src/render.js` using a software rasterizer
+(`tools/raster.js`) that implements the same painter interface as the
+browser's Canvas backend (`game/src/painter.js`, including the shared 5x7
+bitmap font), then encodes PNG with `node:zlib`. The browser reproduces
+the same scenes via `?shot=1-tidepools` etc. Rendering is deterministic:
+seeded RNG streams, fixed clocks, no wall-clock or font dependence.
 
-Screenshots (real Chromium renders of `?shot=` staged scenes, played forward
-through the sim by scripted foragers — same technique as the kit starter):
-1. `1-night.jpg` (cover) — Night 3: forager by campfire + lantern + walls +
-   lean-to, Thornback lunging at the light's edge, Wisp approaching, all three
-   bars, full hotbar, "+1 Glowshard". Every criterion-1 element in one frame.
-2. `2-day.jpg` — Day 1: mid-chop ("+1 Timber", gather bar, prompt ring),
-   craft panel open with costs, Glowhare nearby.
-3. `3-rain.jpg` — Dusk spore-rain: spear mid-swing vs a wounded Thornback
-   (health bar showing), warmth draining, campfire behind.
-4. `4-title.jpg` — title screen over the dawn wood.
+## Local verification (2026-12-02)
 
-## Verification (all run 2026-12-01 ~20:40–20:50 CST)
+- `node main.ts` run twice into two output dirs: `diff -r` clean,
+  sha256 of the full tree identical
+  (`0133535e…` before final balance edits; re-verified identical after).
+  Runtime ~0.6 s per run (grader budget 10 s).
+- `dossier.json` 575 KB (cap 1.5 MiB); vendor `makefun-game.ts` copied
+  byte-identical from the kit (sha256 `dc671875…` matches kit.json).
+- Screenshots: 4 PNGs, each exactly 1280x480 — 33.7 / 41.8 / 35.3 /
+  220.9 KiB (cap 256 KiB). Each was opened and visually checked: character,
+  day and night, health/hunger/thirst readouts, inventory, gathering,
+  built camp, and a threat are all on screen across the set.
+- `game/index.html` references only `src/main.js`; a scan of `game/` finds
+  no `http(s)://`, `fetch(`, or XHR — no network loads.
+- All 13 game modules + rasterizer pass `node --check` as ES modules.
+- Simulation smoke tests in Node: 4-minute random-input run (crafting,
+  building, storm, leviathan spawn, rendering) with no errors; a scripted
+  survival policy (gather by day, camp by the fire at night, eat, fight
+  hounds) survives 3 nights, builds the stilt hut, and watches its campfire
+  drown in the flood — the intended loop. Balance was tuned from these runs
+  (thirst/hunger rates, hound damage, pool-fishing cooldown).
+- Title and death screens render through the same pipeline without errors.
 
-- Headless sim (node, world.js + shots.js): all 4 scenes stage cleanly; a bot
-  played 300 s — built a campfire at t=13 s, crafted axe + spear, gathered
-  874, 2 kills, survived night 1, hp 100 at t=300. No errors.
-- `main.ts` run twice → identical `dossier.json` sha256
-  (3d08a471…), `diff -r` clean. Dossier 476,140 bytes (cap 1.5 MiB); source
-  text 110,491 chars (cap 163,840) — all 12 source files fit whole.
-- References scan: no http/https/fetch/bare imports in `game/`; all 11 JS
-  modules parse as ES modules (`node --check` on .mjs copies).
-- Browser smoke test: headless Chromium, normal mode — title screen renders,
-  loop runs, no blocking errors. Shot-mode renders are the shipped screenshots.
-- Gate numbers: game/ = 12 files, 109,739 bytes (caps 993 / 48 MiB);
-  index.html 644 bytes; screenshots 1280×720, 59,561–91,050 bytes (cap 262,144).
+## Risks
 
-## For the top-level submitter
-
-- Repo layout is submission-ready: `main.ts`, `serve.ts`, `vendor/makefun-game.ts`
-  (kit copy, unchanged), `game/`, `screenshots/`, `LICENSE` (MIT, kit copy),
-  `README.md`, `shots.json`, `tools/shoot.mjs`, this note. Add
-  `.makefun/owner.json` and the README badges per the standing recipe.
-- Transcript gate: all game source + main.ts were written in this subagent
-  session (a36ddfe7-0607-4d8c-aeb2-d6ee74822bc1); input.js, config.js,
-  shots.js, hud.js, render.js, crafting.js and main.js each took a second
-  write/edit (thinking_revised). Copied-in files are only the kit's own
-  (vendor/makefun-game.ts, LICENSE) — excluded from counted lines. Bundle this
-  session + the parent session.
-- Regenerate screenshots if needed: `node tools/shoot.mjs <chrome-headless-shell>`.
-- Honest odds: 8,452 entries, top-200 dev seats, 50 paid. The cover shot
-  carries every criterion-1 element and the theme is visibly distinct from the
-  Emberfall/wolf lane; depth (warmth economy, fuel, two creature types with
-  different counters) is real. Still a lottery against 8.4k entries — submit
-  early enough for the dev grade + house games to rate it before the deadline.
+- Screenshot 4 (storm night) is 220.9 KiB — under the 256 KiB cap but the
+  closest to it; it is a committed file, so the size cannot drift.
+- The leviathan reads through fin, glowing eyes, wake rings and its label;
+  its body is intentionally a dark shadow under storm water.
+- Browser play was verified by construction (same render/sim code paths as
+  the Node tests, Canvas backend mirrors the rasterizer); no live-browser
+  playtest was available in the build environment.
