@@ -3,15 +3,32 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SPOREWOOD — Survive the Glowmire Nights</title>
+<title>TIDEWARDEN — Survive the Flooding Coast</title>
 <style>
-  html, body { margin: 0; padding: 0; background: #0b1410; height: 100%; overflow: hidden; }
-  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
-  canvas { display: block; background: #12241a; box-shadow: 0 0 60px rgba(0,0,0,.7); }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #081c26;
+    display: flex; align-items: center; justify-content: center;
+    font-family: monospace;
+  }
+  #wrap { text-align: center; }
+  canvas {
+    width: min(96vw, 1280px);
+    aspect-ratio: 1280 / 480;
+    image-rendering: pixelated;
+    border: 3px solid #1d4a5e;
+    border-radius: 6px;
+    background: #14506e;
+    cursor: crosshair;
+  }
+  p { color: #9fd8d2; font-size: 13px; margin: 8px 0 0; }
 </style>
 </head>
 <body>
-<div id="stage"><canvas id="game" width="1280" height="720"></canvas></div>
+<div id="wrap">
+  <canvas id="game" width="1280" height="480"></canvas>
+  <p>TIDEWARDEN — WASD move · mouse aim · hold E gather · click attack · C craft &amp; build · Q eat · Space board raft</p>
+</div>
 <script type="module" src="src/main.js"></script>
 </body>
 </html>
